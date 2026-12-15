@@ -16,6 +16,27 @@ from PIL import Image
 
 
 class MediaTests(unittest.TestCase):
+    def test_single_reel_has_bounded_input_headroom(self):
+        post={'engine':'direct','files':[('https://example.org/video.mp4',{'extension':'mp4'})]}
+        with tempfile.TemporaryDirectory() as d, patch.object(app,'fetch_file') as fetch, patch.object(app,'normalize_video'):
+            for host,expected in [('www.instagram.com',app.MAX_REEL_INPUT),('x.com',app.MAX_VIDEO)]:
+                job=app.Request(**{**self.job,'url':f'https://{host}/reel/Example/','kind':'verify','mode':'video'})
+                app.download(post,job,d)
+                self.assertEqual(fetch.call_args.args[2],expected)
+
+    def test_oversize_reel_transcodes_even_when_h264_and_rejects_truncation(self):
+        probe={'format':{'duration':'307'},'streams':[{'codec_type':'video','codec_name':'h264','width':1280,'height':720}]}
+        with tempfile.TemporaryDirectory() as d,patch.object(app,'run',side_effect=[probe,None,{'format':{'duration':'290'}}]) as run:
+            source=Path(d,'reel.mp4')
+            with source.open('wb') as f:f.truncate(51068085)
+            Path(d,'normalized-0.mp4').touch()
+            with self.assertRaisesRegex(app.MediaError,'in full'):
+                app.normalize_video(source,None,d,0)
+            cmd=run.call_args_list[1].args[0]
+            self.assertIn('libx264',cmd)
+            self.assertIn('-maxrate',cmd)
+            self.assertIn('aac',cmd)
+
     def test_youtube_free_fallback_offers_only_verified_sizes_for_the_requested_video(self):
         url = 'https://www.youtube.com/watch?v=RelQ2qGZrng'
         data = {'ok': True, 'video_id': 'RelQ2qGZrng', 'title': 'Example', 'duration': 526,

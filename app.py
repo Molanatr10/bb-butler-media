@@ -33,6 +33,7 @@ from youtube_audio_proxy import download_proxy_audio, ProxyAudioUnavailable
 DetectorFactory.seed = 0
 Image.MAX_IMAGE_PIXELS = 25_000_000
 MAX_VIDEO = 45 * 1024 * 1024
+MAX_REEL_INPUT = 96 * 1024 * 1024
 MAX_IMAGE = 10 * 1024 * 1024
 ALLOWED_CHAT = int(os.environ.get('ALLOWED_CHAT_ID', '0'))
 ADDITIONAL_ALLOWED_CHATS = {-1002568879931}  # Bellona GP, enabled by the owner.
@@ -121,6 +122,8 @@ def public_url(url):
 
 
 def fetch_file(url, target, limit, headers=None,timeout=30):
+    too_large=('This Instagram video exceeds the 96 MiB compression limit.' if limit==MAX_REEL_INPUT
+               else 'This media is too large. Choose a lower resolution or a shorter clip.')
     for _ in range(5):
         public_url(url)
         with source_http.stream('GET', url, headers=headers or {},timeout=timeout) as r:
@@ -130,13 +133,13 @@ def fetch_file(url, target, limit, headers=None,timeout=30):
                 continue
             r.raise_for_status()
             declared=r.headers.get('content-length')
-            if declared and declared.isdigit() and int(declared)>limit:raise MediaError('This media is too large. Choose a lower resolution or a shorter clip.')
+            if declared and declared.isdigit() and int(declared)>limit:raise MediaError(too_large)
             size = 0
             with open(target, 'wb') as f:
                 for chunk in r.iter_bytes(65536):
                     size += len(chunk)
                     if size > limit:
-                        raise MediaError('This media is too large. Choose a lower resolution or a shorter clip.')
+                        raise MediaError(too_large)
                     f.write(chunk)
             return
     raise MediaError('The media address redirected too many times.')
@@ -788,8 +791,9 @@ def album_batches(items):
 
 
 def normalize_video(source, height, directory, index, *, max_duration=600):
-    if source.stat().st_size > MAX_VIDEO:
-        raise MediaError('This video is too large. Choose a lower resolution.')
+    compress = source.stat().st_size > MAX_VIDEO
+    if source.stat().st_size > MAX_REEL_INPUT:
+        raise MediaError('This video exceeds the automatic compression limit.')
     output = Path(directory) / f'normalized-{index}.mp4'
     probe=run(['ffprobe','-v','error','-show_entries','format=duration:stream=codec_name,codec_type,width,height','-of','json',str(source)],directory,json_output=True)
     duration = float(probe.get('format', {}).get('duration', 0))
@@ -802,14 +806,23 @@ def normalize_video(source, height, directory, index, *, max_duration=600):
     source_height=video.get('height') or 99999
     limit=height or 1080
     compatible=video.get('codec_name')=='h264' and min(width,source_height)<=limit and audio.get('codec_name','aac') in ('aac','mp3')
-    if compatible:
+    if compatible and not compress:
         codec_args=['-c','copy']
     else:
+        if compress:
+            # Reserve space for audio, muxing and rate-control variation.
+            bitrate=min(4000,int(MAX_VIDEO*8*0.90/duration/1000)-96)
+            limit=min(limit,720 if bitrate>=950 else 480)
         dimension='iw' if width<source_height else 'ih'
         short_edge=f"'max(2,trunc(min({limit},{dimension})/2)*2)'"
         scale=f'scale={short_edge}:-2' if dimension=='iw' else f'scale=-2:{short_edge}'
         codec_args=['-vf',scale,'-c:v','libx264','-threads','1','-filter_threads','1','-preset','ultrafast','-crf','26','-c:a','aac']
-    run(['ffmpeg','-nostdin','-v','error','-y','-i',str(source),*codec_args,'-movflags','+faststart','-fs',str(MAX_VIDEO+1),str(output)],directory,timeout=240)
+        if compress:
+            codec_args=['-map','0:v:0','-map','0:a:0?','-vf',scale+',format=yuv420p',
+                        '-c:v','libx264','-threads','1','-filter_threads','1','-preset','veryfast',
+                        '-b:v',f'{bitrate}k','-maxrate',f'{bitrate}k','-bufsize',f'{2*bitrate}k',
+                        '-c:a','aac','-ac','2','-b:a','80k']
+    run(['ffmpeg','-nostdin','-v','error','-y','-i',str(source),*codec_args,'-movflags','+faststart','-fs',str(MAX_VIDEO+1),str(output)],directory,timeout=600 if compress else 240)
     if output.stat().st_size > MAX_VIDEO:
         raise MediaError('This video is too large. Choose a lower resolution.')
     result=run(['ffprobe','-v','error','-show_entries','format=duration','-of','json',str(output)],directory,json_output=True)
@@ -1085,7 +1098,11 @@ def download(post, job, directory):
             if ext not in ('jpg', 'jpeg', 'png', 'webp', 'mp4', 'webm', 'mov'):
                 raise MediaError('This post contains an unsupported media format.')
             target = Path(directory) / f'gallery-{i}.{ext}'
-            fetch_file(url, target, MAX_VIDEO if ext in ('mp4', 'webm', 'mov') else MAX_IMAGE, {'Referer': job.url, 'User-Agent': 'Mozilla/5.0'})
+            limit=MAX_VIDEO if ext in ('mp4','webm','mov') else MAX_IMAGE
+            if (limit==MAX_VIDEO and len(post['files'])==1 and
+                    (urlparse(job.url or '').hostname or '').removeprefix('www.')=='instagram.com'):
+                limit=MAX_REEL_INPUT
+            fetch_file(url, target, limit, {'Referer': job.url, 'User-Agent': 'Mozilla/5.0'})
             paths.append(target)
     if not paths:
         raise MediaError('The requested resolution could not be downloaded. Try another resolution.')
@@ -1289,7 +1306,7 @@ def execute(job):
 
 @app.get('/health')
 def health():
-    return {'ok': True, 'release': '2026-11-18-youtube-free-fallback'}
+    return {'ok': True, 'release': '2026-12-15-reel-compression'}
 
 
 class FootballGoal(BaseModel):
