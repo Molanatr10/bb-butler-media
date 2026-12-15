@@ -812,14 +812,14 @@ def normalize_video(source, height, directory, index, *, max_duration=600):
         if compress:
             # Reserve space for audio, muxing and rate-control variation.
             bitrate=min(4000,int(MAX_VIDEO*8*0.90/duration/1000)-96)
-            limit=min(limit,720 if bitrate>=950 else 480)
+            limit=min(limit,720 if duration<180 and bitrate>=950 else 480)
         dimension='iw' if width<source_height else 'ih'
         short_edge=f"'max(2,trunc(min({limit},{dimension})/2)*2)'"
         scale=f'scale={short_edge}:-2' if dimension=='iw' else f'scale=-2:{short_edge}'
         codec_args=['-vf',scale,'-c:v','libx264','-threads','1','-filter_threads','1','-preset','ultrafast','-crf','26','-c:a','aac']
         if compress:
             codec_args=['-map','0:v:0','-map','0:a:0?','-vf',scale+',format=yuv420p',
-                        '-c:v','libx264','-threads','1','-filter_threads','1','-preset','veryfast',
+                        '-c:v','libx264','-threads','1','-filter_threads','1','-preset','ultrafast',
                         '-b:v',f'{bitrate}k','-maxrate',f'{bitrate}k','-bufsize',f'{2*bitrate}k',
                         '-c:a','aac','-ac','2','-b:a','80k']
     run(['ffmpeg','-nostdin','-v','error','-y','-i',str(source),*codec_args,'-movflags','+faststart','-fs',str(MAX_VIDEO+1),str(output)],directory,timeout=600 if compress else 240)
@@ -1306,7 +1306,7 @@ def execute(job):
 
 @app.get('/health')
 def health():
-    return {'ok': True, 'release': '2026-12-15-reel-compression'}
+    return {'ok': True, 'release': '2026-12-15-reel-fast'}
 
 
 class FootballGoal(BaseModel):
