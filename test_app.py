@@ -16,6 +16,22 @@ from PIL import Image
 
 
 class MediaTests(unittest.TestCase):
+    def test_fresh_youtube_parts_upload_individually_then_cache_as_album(self):
+        job=app.Request(**{**self.job,'kind':'download','caption':'Title'})
+        with tempfile.TemporaryDirectory() as d,patch.object(app,'instagram_video_fields',return_value={'duration':555}),patch.object(app,'telegram') as send:
+            files=[('video',Path(d,f'{i}.mp4')) for i in range(2)]
+            for _,path in files:path.touch()
+            send.side_effect=[{'message_id':i,'video':{'file_id':f'v{i}'}} for i in (1,2)]
+            self.assertEqual(app.deliver(files,job)['message_ids'],[1,2])
+            self.assertEqual([c.args[0] for c in send.call_args_list],['sendVideo','sendVideo'])
+            self.assertEqual([c.args[1]['caption'] for c in send.call_args_list],['Title\nPart 1 of 2','Part 2 of 2'])
+            self.assertTrue(all(len(c.args[2])==1 for c in send.call_args_list))
+            self.assertEqual(app.file_cache[app.media_key(job)][1],[('video','v1'),('video','v2')])
+            app.file_cache.clear()
+            send.side_effect=[{'message_id':1},app.TelegramDeliveryError(413)]
+            with self.assertRaisesRegex(app.MediaError,'Delivered 1 of 2'):app.deliver(files,job)
+            self.assertFalse(app.file_cache)
+
     def test_youtube_parts_use_one_ordered_album_with_one_caption(self):
         job=app.Request(**{**self.job,'kind':'download','caption':'Title'})
         with patch.object(app,'telegram',return_value=[{'message_id':10},{'message_id':11}]) as send:

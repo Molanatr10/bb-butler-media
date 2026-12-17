@@ -1192,7 +1192,12 @@ def deliver(items, job, cached=False, remote=False):
         try:return telegram(method,payload,files)
         except TelegramDeliveryError as error:
             error.partial=bool(ids);raise
-    for index, batch in enumerate(album_batches(items)):
+    # Keep each fresh multipart request below the upload budget. A cached
+    # album only sends Telegram file IDs, so it can stay in a single request.
+    parts=bool(youtube_id(job.url or '') and len(items)>1 and all(kind=='video' for kind,_ in items))
+    separate=parts and not (cached or remote)
+    batches=([[item] for item in items] if separate else album_batches(items))
+    for index, batch in enumerate(batches):
         with contextlib.ExitStack() as stack:
             files, media = {}, []
             for i, (kind, path) in enumerate(batch):
@@ -1204,9 +1209,9 @@ def deliver(items, job, cached=False, remote=False):
                     if job.caption_entities:item['caption_entities']=job.caption_entities
                 if kind == 'video':
                     item['supports_streaming'] = True
-                    if youtube_id(job.url or '') and len(batch)>1:
-                        item['caption']=(item.get('caption','')+f'\nPart {i+1} of {len(batch)}').strip()
-                    if (instagram or (len(batch)>1 and youtube_id(job.url or ''))) and not (cached or remote):
+                    if parts:
+                        item['caption']=(item.get('caption','')+f'\nPart {index+i+1} of {len(items)}').strip()
+                    if (instagram or parts) and not (cached or remote):
                         item.update(instagram_video_fields(path,i,stack,files))
                 media.append(item)
             if len(batch) > 1:
@@ -1218,10 +1223,16 @@ def deliver(items, job, cached=False, remote=False):
             else:
                 kind, _ = batch[0]
                 body = {**base_body(job), kind: media[0]['media'], 'caption': caption if index == 0 and len(caption) <= 1024 else ''}
+                if parts:body['caption']=media[0]['caption']
                 if index==0 and len(caption)<=1024 and job.caption_entities:body['caption_entities']=job.caption_entities
                 if kind == 'video':
                     body.update({key:value for key,value in media[0].items() if key not in ('type','media','caption','caption_entities')})
-                sent = send({'video':'sendVideo','audio':'sendAudio','photo':'sendPhoto'}[kind], body, files)
+                try:
+                    sent = send({'video':'sendVideo','audio':'sendAudio','photo':'sendPhoto'}[kind], body, files)
+                except (TelegramDeliveryError,httpx.HTTPError) as error:
+                    if separate and ids:
+                        raise MediaError(f'Delivered {len(ids)} of {len(items)} parts. Telegram did not confirm part {index+1}.') from error
+                    raise
                 ids.append(sent['message_id'])
                 value=sent.get(kind);value=value[-1] if isinstance(value,list) and value else value
                 if isinstance(value,dict) and value.get('file_id'):receipts.append((kind,value['file_id']))
@@ -1340,7 +1351,7 @@ def execute(job):
 
 @app.get('/health')
 def health():
-    return {'ok': True, 'release': '2026-12-17-youtube-parts'}
+    return {'ok': True, 'release': '2026-12-17-youtube-separate'}
 
 
 class FootballGoal(BaseModel):
