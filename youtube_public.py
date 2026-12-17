@@ -82,6 +82,25 @@ def omega_post(url, client):
         if body.get('success') is not True or not isinstance(data, dict):
             raise ValueError('No media')
         title = data.get('title')
+        if isinstance(data.get('videoFormats'),list):
+            if data.get('id')!=video_id or not isinstance(title,str) or not title.strip():
+                raise ValueError('Wrong video')
+            duration=_bounded_number([data.get('duration')],MAX_DURATION,'duration')
+            streams={}
+            sizes={}
+            for entry in data['videoFormats']:
+                if not isinstance(entry,dict):continue
+                h=entry.get('height')
+                size=entry.get('sizeBytes')
+                address=entry.get('downloadUrl')
+                if type(h) is not int or not 144<=h<=1080 or type(size) is not int or not 0<size<=96*1024*1024:continue
+                if not isinstance(address,str) or not re.fullmatch(r'https://ytdownloader[.]tech/api/file[?]token=[A-Za-z0-9._~-]+',address):continue
+                streams[h]=address
+                sizes[h]={'bytes':size,'estimated':True}
+            if not streams:raise ValueError('No transferable formats')
+            return {'engine':'youtube-formats','streams':streams,'heights':sorted(streams),
+                    'video_sizes':sizes,'has_audio':False,'info':{'title':title[:180],
+                    'id':video_id,'duration':duration},'ttl':min(300,max(0,int(data.get('ttlMs') or 0)//1000-60))}
         if not isinstance(title, str) or not title.strip() or data.get('type') != 'mp4':
             raise ValueError('Invalid media')
         address, query = _playback_url(data.get('url') or '')

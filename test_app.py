@@ -16,6 +16,16 @@ from PIL import Image
 
 
 class MediaTests(unittest.TestCase):
+    def test_youtube_parts_use_one_ordered_album_with_one_caption(self):
+        job=app.Request(**{**self.job,'kind':'download','caption':'Title'})
+        with patch.object(app,'telegram',return_value=[{'message_id':10},{'message_id':11}]) as send:
+            app.deliver([('video','first'),('video','second')],job,cached=True)
+        send.assert_called_once()
+        method,body,_=send.call_args.args
+        self.assertEqual(method,'sendMediaGroup')
+        self.assertEqual([x['caption'] for x in body['media']],['Title\nPart 1 of 2','Part 2 of 2'])
+        self.assertEqual([x['media'] for x in body['media']],['first','second'])
+
     def test_single_reel_has_bounded_input_headroom(self):
         post={'engine':'direct','files':[('https://example.org/video.mp4',{'extension':'mp4'})]}
         with tempfile.TemporaryDirectory() as d, patch.object(app,'fetch_file') as fetch, patch.object(app,'normalize_video'):

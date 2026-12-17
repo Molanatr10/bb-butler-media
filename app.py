@@ -290,7 +290,7 @@ def post_info(url, directory):
             for key in list(post_cache):
                 if post_cache[key][0]<=time.time():post_cache.pop(key,None)
             if len(post_cache)>=20:post_cache.pop(next(iter(post_cache)),None)
-            ttl=3600 if youtube_id(url) else 600
+            ttl=post.get('ttl',3600 if youtube_id(url) else 600)
             # Signed playback URLs may expire sooner than reusable metadata.
             for address,_ in post.get('files',[]):
                 if youtube_id(url):
@@ -732,7 +732,7 @@ def metadata(post):
         has_audio = any(f.get('acodec') not in ('none',None) for f in all_formats)
         if not heights and has_video:
             heights = [min(1080, source_resolution(entries[0],portrait) or 720)]
-    elif post['engine'] in ('youtube-native','fastsaver-youtube'):
+    elif post['engine'] in ('youtube-native','fastsaver-youtube','youtube-formats'):
         heights=post['heights'];has_video=bool(heights);has_audio=post['has_audio']
     elif post['engine']=='invidious':
         heights=sorted({format_height(f) for f in post['formats'] if str(f.get('type','')).startswith('video/') and 144<=format_height(f)<=1080})
@@ -1049,9 +1049,41 @@ def tiktok_ready_video(post, job):
     return max(candidates,key=lambda f:(float(f['height']),float(f.get('tbr') or 0)),default=None)
 
 
+def download_youtube_formats(post,job,directory):
+    height=job.height or max(post['heights'])
+    address=post['streams'].get(height)
+    if not address:raise MediaError('That resolution expired. Send the link again.')
+    source=Path(directory)/'source.mp4'
+    fetch_file(address,source,MAX_REEL_INPUT,timeout=90)
+    def duration(path):
+        probe=run(['ffprobe','-v','error','-show_entries','format=duration:stream=codec_name,codec_type',
+                   '-of','json',str(path)],directory,json_output=True)
+        codecs={v['codec_type']:v.get('codec_name') for v in probe.get('streams',[])}
+        length=float(probe.get('format',{}).get('duration',0))
+        if not 0<length<=1800 or codecs.get('video')!='h264' or codecs.get('audio')!='aac':
+            raise MediaError('No compatible video with audio was available.')
+        return length
+    total=duration(source)
+    if abs(total-post['info']['duration'])>2:raise MediaError('The video source returned an incomplete file.')
+    if source.stat().st_size<=MAX_VIDEO:
+        return [('video',normalize_video(source,None,directory,0,max_duration=1800))]
+    # Split on keyframes without re-encoding. Check every part before any upload.
+    for count in range(math.ceil(source.stat().st_size/MAX_VIDEO),6):
+        run(['ffmpeg','-nostdin','-v','error','-y','-i',str(source),'-map','0:v:0','-map','0:a:0',
+             '-c','copy','-f','segment','-segment_time',str(total/count),'-reset_timestamps','1',
+             '-segment_format_options','movflags=+faststart',str(Path(directory)/'part-%02d.mp4')],directory,timeout=90)
+        parts=sorted(Path(directory).glob('part-*.mp4'))
+        if 2<=len(parts)<=5 and all(0<p.stat().st_size<=MAX_VIDEO for p in parts):
+            if abs(sum(duration(p) for p in parts)-total)<=2:
+                return [('video',p) for p in parts]
+        for path in parts:path.unlink()
+    raise MediaError('Could not split this video safely. Try a smaller resolution.')
+
+
 def download(post, job, directory):
     if job.mode in ('audio','mp3','preview'):return download_audio(post,job,directory)
     paths = []
+    if post['engine']=='youtube-formats':return download_youtube_formats(post,job,directory)
     if post['engine']=='fastsaver-youtube':
         paths=[download_free_youtube(post,job.height,directory)]
     elif post['engine']=='youtube-native':
@@ -1172,7 +1204,9 @@ def deliver(items, job, cached=False, remote=False):
                     if job.caption_entities:item['caption_entities']=job.caption_entities
                 if kind == 'video':
                     item['supports_streaming'] = True
-                    if instagram and not (cached or remote):
+                    if youtube_id(job.url or '') and len(batch)>1:
+                        item['caption']=(item.get('caption','')+f'\nPart {i+1} of {len(batch)}').strip()
+                    if (instagram or (len(batch)>1 and youtube_id(job.url or ''))) and not (cached or remote):
                         item.update(instagram_video_fields(path,i,stack,files))
                 media.append(item)
             if len(batch) > 1:
@@ -1273,7 +1307,7 @@ def execute(job):
                 elif job.kind=='verify':
                     files=download(post,job,directory)
                     result={'verification_only':True,'metadata':metadata(post),'files':[{'kind':kind,'bytes':p.stat().st_size,'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for kind,p in files]}
-                    if (urlparse(job.url or '').hostname or '').removeprefix('www.')=='instagram.com':
+                    if (len(files)>1 and youtube_id(job.url or '')) or (urlparse(job.url or '').hostname or '').removeprefix('www.')=='instagram.com':
                         with contextlib.ExitStack() as stack:
                             for index,(kind,path) in enumerate(files):
                                 if kind=='video':
@@ -1306,7 +1340,7 @@ def execute(job):
 
 @app.get('/health')
 def health():
-    return {'ok': True, 'release': '2026-12-15-reel-fast'}
+    return {'ok': True, 'release': '2026-12-17-youtube-parts'}
 
 
 class FootballGoal(BaseModel):

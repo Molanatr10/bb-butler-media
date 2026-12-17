@@ -17,6 +17,19 @@ class PublicYouTubeTests(unittest.TestCase):
         self.dns.start()
         self.addCleanup(self.dns.stop)
 
+    def test_large_video_preserves_real_formats_and_skips_unavailable_links(self):
+        good='https://ytdownloader.tech/api/file?token=abc123'
+        self.data['data']={'id':'QyS1O40wvFI','title':'Example','duration':1109,'videoFormats':[
+            {'height':720,'sizeBytes':121600000,'downloadUrl':good},
+            {'height':480,'sizeBytes':75000000,'downloadUrl':good},
+            {'height':360,'sizeBytes':49100000,'downloadUrl':None},
+            {'height':240,'sizeBytes':34100000,'downloadUrl':'https://example.org/file'}]}
+        post=omega_post(self.url,self.client)
+        self.assertEqual(post['heights'],[480])
+        self.assertEqual(post['streams'],{480:good})
+        self.data['data']['id']='wrong'
+        with self.assertRaises(PublicYouTubeError):omega_post(self.url,self.client)
+
     def test_exact_video_is_canonicalized_and_opaque_job_id_is_not_used(self):
         post = omega_post(self.url, self.client)
         self.client.get.assert_called_once_with(API_URL,
