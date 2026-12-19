@@ -790,6 +790,27 @@ def album_batches(items):
     return groups
 
 
+def upload_batches(items):
+    # Reserve room for the two JPEG attachments on each video. Keep the
+    # original order and prefer the fewest requests, then the fewest singles.
+    sizes=[path.stat().st_size+(400000 if kind=='video' else 0) for kind,path in items]
+    original=album_batches(items)
+    if all(sum(batch)<=MAX_VIDEO for batch in album_batches(sizes)):
+        return original
+    n=len(items)
+    best={n:((0,0,0),[])}
+    for start in reversed(range(n)):
+        total=0
+        for end in range(start+1,min(n,start+10)+1):
+            total+=sizes[end-1]
+            if total>MAX_VIDEO and end>start+1:break
+            (requests,singles,peak),rest=best[end]
+            score=(requests+1,singles+int(end==start+1),max(total,peak))
+            if start not in best or score<=best[start][0]:
+                best[start]=(score,[items[start:end],*rest])
+    return best[0][1]
+
+
 def normalize_video(source, height, directory, index, *, max_duration=600):
     compress = source.stat().st_size > MAX_VIDEO
     if source.stat().st_size > MAX_REEL_INPUT:
@@ -1196,7 +1217,12 @@ def deliver(items, job, cached=False, remote=False):
     # album only sends Telegram file IDs, so it can stay in a single request.
     parts=bool(youtube_id(job.url or '') and len(items)>1 and all(kind=='video' for kind,_ in items))
     separate=parts and not (cached or remote)
-    batches=([[item] for item in items] if separate else album_batches(items))
+    if separate:
+        batches=[[item] for item in items]
+    elif cached or remote or len(items)<2:
+        batches=album_batches(items)
+    else:
+        batches=upload_batches(items)
     for index, batch in enumerate(batches):
         with contextlib.ExitStack() as stack:
             files, media = {}, []
@@ -1351,7 +1377,7 @@ def execute(job):
 
 @app.get('/health')
 def health():
-    return {'ok': True, 'release': '2026-12-17-youtube-separate'}
+    return {'ok': True, 'release': '2026-12-19-album-budget'}
 
 
 class FootballGoal(BaseModel):

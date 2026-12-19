@@ -324,6 +324,29 @@ class MediaTests(unittest.TestCase):
             self.assertEqual(sum(groups,[]),list(range(count)))
             self.assertTrue(all(2<=len(g)<=10 for g in groups))
 
+    def test_instagram_large_carousel_uses_size_bounded_ordered_albums(self):
+        sizes=[933594,7383535,5869243,3246805,1271875,6406242,15352516,6605601,3859288,2084608,18787358,4335494,2725884,10228767,3696107]
+        job=app.Request(**{**self.job,'kind':'download','url':'https://www.instagram.com/p/DhDVQI3kska/','caption':'One caption'})
+        seen=[]
+        def send(method,body,files):
+            self.assertEqual(method,'sendMediaGroup')
+            media=body['media']
+            self.assertTrue(2<=len(media)<=10)
+            order=[int(Path(files[x['media'][9:]][0]).stem) for x in media]
+            self.assertLessEqual(sum(sizes[n]+400000 for n in order),app.MAX_VIDEO)
+            self.assertEqual(sum('caption' in x for x in media),int(not seen))
+            seen.extend(order)
+            return [{'message_id':n+1} for n in order]
+        with tempfile.TemporaryDirectory() as d,patch.object(app,'instagram_video_fields',return_value={}),patch.object(app,'telegram',side_effect=send) as api:
+            items=[]
+            for n,size in enumerate(sizes):
+                path=Path(d,f'{n}.mp4')
+                with path.open('wb') as f:f.truncate(size)
+                items.append(('video',path))
+            app.deliver(items,job)
+            self.assertEqual(seen,list(range(15)))
+            self.assertEqual(api.call_count,3)
+
     def test_album_delivery_has_caption_only_once_and_no_advertising(self):
         with tempfile.TemporaryDirectory() as directory:
             images=[]
